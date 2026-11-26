@@ -109,8 +109,8 @@ fn bgr_tail(width: i32, sync: bool) -> String {
 ///   * `test:ball`   umelý zdroj s pohybujúcou sa loptou (na skúšanie bez kamery),
 ///   * `file:/cesta/video.mp4`  súbor prehrávaný v reálnom tempe, akoby to bola kamera.
 ///
-/// Pri H.265 z Tapo kamery sa stream musí pretočiť cez matroskamux/matroskademux, inak
-/// VideoToolbox dekóduje len kľúčové snímky (0,5 fps) – pozri tapo.sh v GStream_configuration.
+/// H.265 z Tapo kamery dekóduje avdec_h265 (CPU): VideoToolbox by potreboval matroskamux/demux
+/// (inak len kľúčové snímky), čo pridá ~0,7 s oneskorenia. Iný reťazec: premenná LIVE_DEPAY.
 pub fn live_input_pipeline(source: &str, codec: Codec, width: i32) -> Result<String> {
     let tail = bgr_tail(width, false);
     if source == "test:ball" {
@@ -128,15 +128,17 @@ pub fn live_input_pipeline(source: &str, codec: Codec, width: i32) -> Result<Str
         ));
     }
     if source.starts_with("rtsp://") || source.starts_with("rtsps://") {
+        let custom = std::env::var("LIVE_DEPAY").ok();
         let depay = match codec {
+            _ if custom.is_some() => custom.as_deref().unwrap(),
             Codec::H264 => "rtph264depay ! h264parse ! vtdec_hw",
-            Codec::H265 => {
-                "rtph265depay ! h265parse ! matroskamux streamable=true ! matroskademux \
-                 ! h265parse ! vtdec_hw"
-            }
+            // softvérový dekodér: obraz príde ~0,7 s skôr než cez vtdec_hw (ten pri Tapo H.265
+            // potrebuje matroskamux/demux, ktoré snímky zdržia) – merané `ptz_lag`: pohyb kamery
+            // sa v obraze prejaví 0,34 s po príkaze namiesto 1,05 s; stíha ~20 fps
+            Codec::H265 => "rtph265depay ! h265parse ! avdec_h265 max-threads=8",
         };
         return Ok(format!(
-            "rtspsrc location=\"{source}\" protocols=tcp latency=200 ! {depay} ! {tail}"
+            "rtspsrc location=\"{source}\" protocols=tcp latency=50 ! {depay} ! {tail}"
         ));
     }
     Err(format!("neznámy zdroj '{source}': použi rtsp://..., test:ball alebo file:/cesta/video.mp4").into())
@@ -363,18 +365,19 @@ mod tests {
     }
 
     #[test]
-    fn live_pipeline_rtsp_h265_pouziva_workaround_a_hw_dekoder() {
+    fn live_pipeline_rtsp_h265_pouziva_rychly_dekoder() {
         let d = live_input_pipeline("rtsp://u:p@1.2.3.4:554/stream1", Codec::H265, 1280).unwrap();
         assert!(d.contains("location=\"rtsp://u:p@1.2.3.4:554/stream1\""), "{d}");
         assert!(d.contains("protocols=tcp"));
         assert!(d.contains("rtph265depay"));
-        assert!(d.contains("matroskamux") && d.contains("matroskademux"), "workaround pre VideoToolbox");
-        assert!(d.contains("vtdec_hw"));
+        // matroskamux/demux + vtdec_hw zdržia obraz o ~0,7 s (merané ptz_lag)
+        assert!(!d.contains("matroskamux"), "pomalý reťazec");
+        assert!(d.contains("avdec_h265"));
         assert!(d.contains("width=1280") && d.contains("format=BGR"));
         assert!(d.contains("drop=true") && d.contains("max-buffers=1"), "živý vstup nesmie hromadiť snímky");
         // fronta zahadzujúca staré snímky musí byť pred náročným prevodom (za dekodérom)
         let (q, conv) = (d.find("leaky=downstream").expect("leaky fronta"), d.find("videoconvertscale").unwrap());
-        assert!(d.find("vtdec_hw").unwrap() < q && q < conv, "{d}");
+        assert!(d.find("avdec_h265").unwrap() < q && q < conv, "{d}");
     }
 
     #[test]

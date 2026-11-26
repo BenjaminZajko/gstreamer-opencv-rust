@@ -252,10 +252,59 @@ Istota `--conf` od 0,25 do 0,85 aj šírka `--width` od 640 do 1920 dávali pri 
 na presnosť je malý. Hlavná záťaž je samotná sieť YOLOX (~84 ms na snímku na CPU, GPU cez OpenCL to nezrýchli):
 `cargo run --release --example bench_dnn -- obrazok.jpg`. Rýchle objekty (autá) potrebujú menšie `--every` než chodec.
 
+## Sledovanie auta otáčaním kamery (`./live.sh follow`, ONVIF PTZ)
+Kamera (Tapo C260) sa cez **ONVIF** otáča za autom, kým nezmizne, a v obraze ho priblíži (digitálny zoom).
+ONVIF je spoločný „diaľkový ovládač“ IP kamier (otáčanie, poloha, nastavenia); obraz ide zvlášť cez RTSP.
+
+- uhol každého auta sa počíta z modelu objektívu (`calib/dewarp/dewarp.json`), riadenie je v `src/follow.rs`
+  (predpoveď jazdy, oneskorenie obrazu ~0,3 s, obmedzenie rýchlosti motora 82 °/s, návrat domov),
+- ak príkazy prestanú chodiť (zaseknutý obraz), kamera sa po 0,4 s sama zastaví,
+- nastavenie premennými: `FOLLOW_DIR` (1 = len zľava doprava, -1 = sprava doľava), `FOLLOW_MAX_LEFT/RIGHT` (°),
+  `FOLLOW_COAST`, `FOLLOW_WAIT` (s), `PTZ_HOME` (domovská poloha), `PTZ_HOME_CHECK=0` (bez kontroly polohy podľa obrazu),
+- ručné ovládanie a meranie: `target/release/ptz status | home | video | bitrate <kbps>`, `target/release/ptz_lag`.
+
+## EČV – rozpoznávanie značiek
+Dva malé modely (ONNX, bežia na CPU), stiahnuť do `models/plates/` (priečinok sa nenahráva):
+
+| model | veľkosť | zdroj |
+|---|---|---|
+| `yolo-v9-t-640-license-plates-end2end.onnx` – nájde značku | 7,8 MB | [open-image-models](https://github.com/ankandrew/open-image-models) (releases) |
+| `european_mobile_vit_v2_ocr.onnx` (+ `_config.yaml`) – prečíta európsku značku | 5,0 MB | [fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr) (releases) |
+
+`plate_read <výstup> <priečinky so zábermi auta>` nájde značku na každom zábere, prečíta ju (pravdepodobnosť
+každého znaku na 9 pozíciách), pravdepodobnosti zo všetkých záberov spriemeruje (spredu aj zozadu), zábery
+zarovná a zloží do ostrejšieho obrazu a výsledok vypíše v slovenskom formáte (LL DDD LL) s istotou.
+Výstup: `znacky.jpg`, `vysledok.txt`, riadok v CSV (`ECV_CSV`).
+
+`./live.sh ecv` – Tapo sleduje autá sprava doľava, ukladá ich zábery v 4K a po prejazde odhadne EČV
+(`recordings/ocr_sledovanie/ecv/ecv_zoznam.csv`). Z Tapo kamery je však značka len ~50 px a silne
+skomprimovaná – istota len 14–34 %, preto vznikol režim s mobilom.
+
+## Mobil ako druhá kamera na EČV (`./live.sh mobil`)
+Android mobil s aplikáciou **IP Webcam** fotí autá, ktoré Tapo práve sleduje:
+
+1. Tapo čaká natočená doľava a sleduje autá zľava doprava (otáča sa s nimi),
+2. keď je auto v zornom poli mobilu (uhol `PHONE_AZ`), mobil dostane príkaz odfotiť (`/shot.jpg`, 4K,
+   priblíženie `PHONE_ZOOM`, krátka uzávierka) – každých `PHONE_EVERY` s, najviac `PHONE_MAX` fotiek,
+3. po prejazde `phone_plates` počká na stiahnutie fotiek, vynechá rovnaké snímky, nájde značky po dieloch fotky,
+   vyhodí značky zaparkovaných áut (rovnaké miesto na viacerých fotkách), rozdelí značky podľa áut a každé
+   auto prečíta cez `plate_read`,
+4. výsledok: `recordings/mobil/ecv_mobil.csv` (čas, auto, EČV, istota), pri každom prejazde `prehlad.jpg` a `ecv_z*/znacky.jpg`.
+
+Údaje k mobilu sú v `../GStream_configuration/phone.conf` (mimo repozitára, nikdy ho nenahrávaj):
+```bash
+PHONE_URL=http://<ip-mobilu>:8080
+PHONE_USER=pouzivatel
+PHONE_PASS=heslo
+```
+S mobilom pri 3× zoome bola istota čítania väčšinou 75–90 % (Tapo samotná 14–34 %). IP Webcam používa len
+hlavný objektív (zoom je digitálny). Ak sa mobil pootočí, treba upraviť `PHONE_AZ` (uhly auta v obraze Tapo
+natočenej na `PHONE_REF_PAN`). EČV sú osobné údaje – fotky a zoznamy ostávajú len lokálne (`recordings/` sa nenahráva).
+
 ## Testy
 ```bash
 cargo test --release
 ```
-Unit testy (266), testy počítania (10) a e2e testy: súbory (8), živý server a počítanie (13), `line_count` (8), ukotvenie (5), `video_count` (5). Testy s modelom sa bez neho preskočia.
+Unit testy (292 vrátane sledovania, PTZ a mobilu), testy počítania (10) a e2e testy: súbory (8), živý server a počítanie (13), `line_count` (8), ukotvenie (5), `video_count` (5). Testy s modelom sa bez neho preskočia.
 
 Poznámka: projekt používa OpenCV 5 (crate `opencv` 0.101), kde sú niektoré funkcie v iných moduloch než v OpenCV 4.

@@ -1,6 +1,9 @@
 #!/bin/bash
 # Živá detekcia z kamery cez vlastný RTSP server, beží v pozadí.
 #   ./live.sh count [prepínače]   # spustí POČÍTANIE áut a ľudí cez čiaru (celý záber vo VLC)
+#   ./live.sh follow              # kamera sa otáča za autom (z oboch strán) + digitálny zoom
+#   ./live.sh ecv                 # sledovanie sprava doľava kvôli EČV, odhad značky do ecv_zoznam.csv
+#   ./live.sh mobil               # sledovanie zľava doprava, mobil (IP Webcam) fotí EČV, odhad do ecv_mobil.csv
 #   ./live.sh counts              # vypíše aktuálne počty
 #   ./live.sh start [prepínače]   # spustí detekciu s rámčekmi (napr. ./live.sh start --mode objects)
 #   ./live.sh stop                # zastaví
@@ -42,6 +45,50 @@ export DYLD_FALLBACK_LIBRARY_PATH=/Library/Developer/CommandLineTools/usr/lib
 running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
 my_ip()   { ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo "<ip-macu>"; }
 url()     { echo "rtsp://$(my_ip):$PORT$MOUNT"; }
+
+# "ecv" = sledovanie áut sprava doľava kvôli EČV: kamera čaká natočená 40° doprava (autá zo zákruty
+# idú čelom = predná značka), ide za autom až doľava (zadná značka); zábery každého auta v 4K do
+# recordings/ocr_sledovanie/ecv/, po prejazde sa EČV odhadne a zapíše do ecv_zoznam.csv
+if [ "$1" = ecv ]; then
+  shift
+  export PTZ_HOME="${PTZ_HOME:--0.243,-0.714}" FOLLOW_DIR="${FOLLOW_DIR:--1}" FOLLOW_MAX_RIGHT="${FOLLOW_MAX_RIGHT:-32}" \
+    FOLLOW_MAX_LEFT="${FOLLOW_MAX_LEFT:-120}" FOLLOW_COAST="${FOLLOW_COAST:-4}" FOLLOW_WAIT="${FOLLOW_WAIT:-3}" \
+    PTZ_HOME_CHECK=0 OCR_DIR="${OCR_DIR:-recordings/ocr_sledovanie/ecv}"
+  mkdir -p "$OCR_DIR"
+  set -- follow --detect-width 3840 "$@"
+fi
+
+# "mobil" = Tapo sleduje autá zľava doprava a keď je auto v zornom poli mobilu (aplikácia IP Webcam),
+# mobil ho odfotí (4K, priblíženie PHONE_ZOOM); po prejazde sa EČV odhadne z fotiek mobilu
+# (recordings/mobil/, zoznam ecv_mobil.csv). Mobil: ../GStream_configuration/phone.conf
+# (PHONE_URL, PHONE_USER, PHONE_PASS). Domovská poloha -0.243 = mobil a Tapo pozerajú na to isté.
+if [ "$1" = mobil ]; then
+  shift
+  PHONE_CONF="${PHONE_CONF:-$DIR/../GStream_configuration/phone.conf}"
+  [ -f "$PHONE_CONF" ] || { echo "chýba $PHONE_CONF (PHONE_URL, PHONE_USER, PHONE_PASS)"; exit 1; }
+  set -a; source "$PHONE_CONF"; set +a
+  # PHONE_AZ: kde mobil vidí autá – uhol auta (°) v obraze Tapo natočenej na PHONE_REF_PAN;
+  # Tapo čaká natočená viac doľava (PTZ_HOME), aby auto videla skôr, a ide s ním doprava
+  export PHONE_DIR="${PHONE_DIR:-recordings/mobil}" \
+    PHONE_AZ="${PHONE_AZ:--15,45}" PHONE_REF_PAN="${PHONE_REF_PAN:--0.243}" PHONE_ZOOM="${PHONE_ZOOM:-3}" \
+    PHONE_EVERY="${PHONE_EVERY:-0.25}" PHONE_MAX="${PHONE_MAX:-14}" \
+    PTZ_HOME="${PTZ_HOME:--0.021,-0.714}" FOLLOW_DIR="${FOLLOW_DIR:-1}" FOLLOW_MAX_RIGHT="${FOLLOW_MAX_RIGHT:-75}" \
+    FOLLOW_MAX_LEFT="${FOLLOW_MAX_LEFT:-40}" FOLLOW_COAST="${FOLLOW_COAST:-2}" FOLLOW_WAIT="${FOLLOW_WAIT:-2}" PTZ_HOME_CHECK=0
+  mkdir -p "$PHONE_DIR"
+  set -- follow --detect-width 3840 "$@"
+fi
+
+# "follow" = počítanie + kamera sa otáča za prvým autom (zľava aj sprava) až kým nezmizne (ONVIF PTZ);
+# meranie rýchlosti a ukotvenie čiary sú pri otáčaní vypnuté
+if [ "$1" = follow ]; then
+  shift
+  # domovská poloha kamery = poloha, v ktorej je spravená kalibrácia (stred ulice)
+  set -- count --follow --anchor off --ptz-home "${PTZ_HOME:--0.021,-0.714}" "$@"
+  SPEED_MODEL=/nonexistent
+  # detekcia na celom fisheye zábere (pás s ulicou cez celú šírku), rovný obraz len na zobrazenie
+  ROI="${ROI_FISH:-0,0.24,1,0.50}"
+  SPAN="${SPAN_FISH:-0.4,0.74}"
+fi
 
 # "count" = "start" so zapnutým počítaním
 if [ "$1" = count ]; then
