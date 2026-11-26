@@ -11,3 +11,5 @@ gstreamer-rtsp-server = "0.25.2"
 gstreamer-video = "0.25.4"
 opencv = "0.101.1"
 ort = { version = "=2.0.0-rc.15", features = ["coreml"] }
+oxvif = "0.17"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

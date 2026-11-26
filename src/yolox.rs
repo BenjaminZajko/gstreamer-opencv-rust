@@ -71,7 +71,7 @@ impl Engine {
 }
 
 /// Prostredie ONNX Runtime (jedno na celý program).
-fn ort_env() -> Result<&'static ort::environment::Environment> {
+pub fn ort_env() -> Result<&'static ort::environment::Environment> {
     static ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
     if let Some(e) = ENV.get() {
         return Ok(e);

@@ -67,6 +67,8 @@ pub struct Step {
     out_cache: Option<Mat>,
     /// objekty, ktoré v tejto snímke zanikli (pre históriu)
     pub ended: Vec<u32>,
+    /// objekty, ktoré sieť v tejto snímke naozaj našla (ostatné sú len dokreslené)
+    pub detected: Vec<u32>,
 }
 
 /// Počítadlo na celom zábere.
@@ -87,6 +89,9 @@ pub struct SceneCounter {
     prev_mode: AnchorMode,
     /// čistý obraz (pozri `SceneConfig::clean`)
     clean: bool,
+    /// výrez na detekciu v plnom rozlíšení (sledovaný objekt) a posun pri otočenej kamere
+    focus: Option<Rect>,
+    ref_shift: f64,
     prev_keys: usize,
     was_tracking: bool,
     frames: u64,
@@ -154,6 +159,8 @@ impl SceneCounter {
             ref_color,
             calib_pts,
             clean: cfg.clean,
+            focus: None,
+            ref_shift: 0.0,
             prev_keys: 0,
             was_tracking: true,
             frames: 0,
@@ -164,6 +171,16 @@ impl SceneCounter {
     /// Rozmer zobrazeného záberu (v ňom sú rámčeky objektov).
     pub fn out_size(&self) -> Size {
         self.out_size
+    }
+
+    /// Výrez (px záberu), na ktorom sa v nasledujúcej snímke detekuje aj v plnom rozlíšení.
+    pub fn set_focus(&mut self, r: Option<Rect>) {
+        self.focus = r;
+    }
+
+    /// Posun (px záberu) pre sledovanie objektov pri otočenej kamere (o koľko sa scéna posunula).
+    pub fn set_ref_shift(&mut self, dx: f64) {
+        self.ref_shift = dx;
     }
 
     pub fn info_out(&self) -> &gst_video::VideoInfo {
@@ -262,9 +279,43 @@ impl SceneCounter {
         // 1) detekcia na výreze + počítanie (ak je poloha kamery stratená, počítanie stojí,
         //    aby sa nezrátalo nič nesprávne)
         let (items, events) = if tracking {
-            let dets = detect_in_roi(&mut self.detector, frame_hi, roi_hi, self.scale)?;
+            let mut dets = detect_in_roi(&mut self.detector, frame_hi, roi_hi, self.scale)?;
+            // detekcia aj na výreze okolo sledovaného objektu v plnom rozlíšení: vzdialené (malé)
+            // auto, ktoré by sieť na zmenšenom celom zábere nenašla
+            if let Some(f) = self.focus.take() {
+                let fh = Rect::new(
+                    (f.x as f64 / self.scale) as i32,
+                    (f.y as f64 / self.scale) as i32,
+                    (f.width as f64 / self.scale) as i32,
+                    (f.height as f64 / self.scale) as i32,
+                ) & Rect::new(0, 0, hi_w, hi_h);
+                if fh.width > 32 && fh.height > 32 {
+                    let extra = detect_in_roi(&mut self.detector, frame_hi, fh, self.scale)?;
+                    // ten istý objekt z celého záberu aj z výrezu: nechá sa presnejší rámček z výrezu
+                    // (inak by na jednom aute boli dva trochu iné rámčeky a dve stopy)
+                    let same = |a: &Rect, b: &Rect| {
+                        let i = (*a & *b).area() as f64;
+                        i > 0.3 * (a.area() + b.area()) as f64 / 2.0 || i > 0.6 * a.area().min(b.area()) as f64
+                    };
+                    dets.retain(|d| {
+                        !extra.iter().any(|e| crate::counter::group_of(&e.label) == crate::counter::group_of(&d.label) && same(&e.rect, &d.rect))
+                    });
+                    dets = crate::live_count::merge_tiles(
+                        dets.into_iter()
+                            .chain(extra)
+                            .map(|det| crate::live_count::TileDet { det, cut_left: false, cut_right: false })
+                            .collect(),
+                    );
+                }
+            }
+            let shift = self.ref_shift;
             match &self.anchor {
                 Some(a) => self.core.track_and_count_with(&dets, self.frames, time_s, |r| a.rect_to_reference(r)),
+                // otáčajúca sa kamera: sledovanie v súradniciach "ako keby kamera stála" (posun
+                // o otočenie), aby stojace autá neprestali byť tými istými objektmi
+                None if shift != 0.0 => self.core.track_and_count_with(&dets, self.frames, time_s, |r| {
+                    Rect::new(r.x + shift.round() as i32, r.y, r.width, r.height)
+                }),
                 None => self.core.track_and_count(&dets, self.frames, time_s),
             }
         } else {
@@ -272,7 +323,8 @@ impl SceneCounter {
         };
         self.frames += 1;
         let ended = if tracking { self.core.ended().to_vec() } else { vec![] };
-        Ok(Step { items, events, notes, reference_photo, anchor_updated, quad, out_cache, ended })
+        let detected = if tracking { self.core.detected().to_vec() } else { vec![] };
+        Ok(Step { items, events, notes, reference_photo, anchor_updated, quad, out_cache, ended, detected })
     }
 
     /// Nakreslí celý záber: výrez, referenčné body, čiaru (ukotvenú) a panel s počtami z `view`.

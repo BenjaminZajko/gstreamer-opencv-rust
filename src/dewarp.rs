@@ -92,6 +92,55 @@ impl DewarpParams {
     }
 }
 
+impl DewarpParams {
+    /// Pixel pôvodného (fisheye) obrazu -> normalizovaný lúč kamery bez skreslenia (x, y),
+    /// otočený o náklon (roll). Spoločný základ pre `to_output` a `azimuth_deg`.
+    fn undistorted_ray(&self, u: f64, v: f64) -> (f64, f64) {
+        let (x, y) = ((u - self.lens_cx) / self.lens_f, (v - self.lens_cy) / self.lens_f);
+        let r2 = x * x + y * y;
+        let s = 1.0 + self.lens_k1 * r2 + self.lens_k2 * r2 * r2;
+        let (x, y) = (x * s, y * s);
+        let (sr, cr) = self.level_roll.sin_cos();
+        (cr * x - sr * y, sr * x + cr * y)
+    }
+
+    /// Smer lúča vo svete (X doprava, Y dopredu, Z hore) pre fisheye pixel.
+    fn world_ray(&self, u: f64, v: f64) -> (f64, f64, f64) {
+        let (xr, yr) = self.undistorted_ray(u, v);
+        let (sp, cp) = self.level_pitch.sin_cos();
+        (xr, -yr * sp + cp, -yr * cp - sp)
+    }
+
+    /// Pixel pôvodného (fisheye) obrazu -> pixel rovného obrazu (opak `source_pixel`).
+    /// `None`, ak bod leží za virtuálnou kamerou.
+    pub fn to_output(&self, u: f64, v: f64) -> Option<(f64, f64)> {
+        let (dx, dy, dz) = self.world_ray(u, v);
+        let (svp, cvp) = self.virtual_pitch.sin_cos();
+        let fwd = dy * cvp - dz * svp;
+        let down = -dy * svp - dz * cvp;
+        (fwd > 1e-6).then(|| (self.out_cx + self.out_f * dx / fwd, self.out_cy + self.out_f * down / fwd))
+    }
+
+    /// Bod fisheye obrazu -> bod na zemi (m) v súradniciach kamery (x doprava, y dopredu v smere,
+    /// kam kamera mieri), ak je kamera `h` m nad zemou. `None` nad horizontom / príliš ďaleko.
+    pub fn ground_point(&self, u: f64, v: f64, h: f64) -> Option<(f64, f64)> {
+        let (dx, dy, dz) = self.world_ray(u, v);
+        if dz > -0.02 {
+            return None;
+        }
+        let t = h / -dz;
+        let (x, y) = (t * dx, t * dy);
+        (x.hypot(y) < 80.0).then_some((x, y))
+    }
+
+    /// Vodorovný uhol (°) bodu fisheye obrazu od smeru, kam kamera mieri (kladný = vpravo).
+    /// Platí aj na okrajoch fisheye, kde rovný obraz už nie je.
+    pub fn azimuth_deg(&self, u: f64, v: f64) -> f64 {
+        let (dx, dy, _) = self.world_ray(u, v);
+        dx.atan2(dy).to_degrees()
+    }
+}
+
 /// Predpočítaný prevod pre jedno rozlíšenie snímok.
 pub struct Dewarp {
     map1: Mat,
@@ -173,6 +222,27 @@ mod tests {
             out_cx: 2111.0,
             out_cy: 1080.0,
         }
+    }
+
+    #[test]
+    fn prevod_tam_a_spat_sedi() {
+        let p = params();
+        for (u, v) in [(1920.0, 1080.0), (300.0, 900.0), (3500.0, 1300.0), (2000.0, 1900.0)] {
+            let (su, sv) = p.source_pixel(u, v).unwrap();
+            let (bu, bv) = p.to_output(su, sv).unwrap();
+            assert!((bu - u).abs() < 0.5 && (bv - v).abs() < 0.5, "({u},{v}) -> ({su:.1},{sv:.1}) -> ({bu:.1},{bv:.1})");
+        }
+    }
+
+    #[test]
+    fn azimut_stred_nula_okraje_siroko() {
+        let p = params();
+        // stred objektívu na výške horizontu ~0°, ľavý a pravý okraj fisheye ďaleko do strán
+        assert!(p.azimuth_deg(p.lens_cx, p.lens_cy).abs() < 1.0);
+        let (l, r) = (p.azimuth_deg(0.0, 1080.0), p.azimuth_deg(3840.0, 1080.0));
+        assert!(l < -40.0 && r > 40.0, "{l} {r}");
+        // monotónne zľava doprava
+        assert!(p.azimuth_deg(1000.0, 1200.0) < p.azimuth_deg(2000.0, 1200.0));
     }
 
     #[test]

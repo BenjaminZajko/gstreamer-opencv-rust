@@ -60,6 +60,8 @@ pub struct CountingCore {
     strict: bool,
     /// objekty, ktoré zanikli v poslednej snímke (pre históriu)
     ended: Vec<u32>,
+    /// objekty, ktoré sieť v poslednej snímke naozaj našla (nie len dokreslené na odhadnutom mieste)
+    detected: Vec<u32>,
 }
 
 impl CountingCore {
@@ -75,7 +77,13 @@ impl CountingCore {
             motion: HashMap::new(),
             strict: false,
             ended: vec![],
+            detected: vec![],
         }
+    }
+
+    /// Objekty, ktoré sieť pri poslednom volaní naozaj našla (ostatné sú len dokreslené).
+    pub fn detected(&self) -> &[u32] {
+        &self.detected
     }
 
     /// Objekty, ktoré zanikli pri poslednom volaní `track_and_count*`.
@@ -245,6 +253,7 @@ impl CountingCore {
             }
             items.push(Counted { rect: d.rect, label: d.label.clone(), score: d.score, id, group, speed_kmh });
         }
+        self.detected = items.iter().map(|it| it.id).collect();
         // objekty, ktoré detektor v tejto snímke nenašiel, ale tracker ich ešte drží:
         // nakreslia sa na poslednom mieste (rámček neseká), najviac COAST_FRAMES snímok
         for it in &items {

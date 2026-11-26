@@ -104,6 +104,8 @@ pub struct LiveArgs {
     pub dewarp: Option<String>,      // rovný obraz bez fisheye (calib/dewarp/dewarp.json)
     pub clean: bool,                 // čistý obraz: len autá a ľudia s rýchlosťou (bez čiary, panelu, bodov)
     pub history: bool,               // história objektov: JPG každého objektu + historia.csv (out/objekty)
+    pub follow: bool,                // kamera sa otáča za autom (ONVIF PTZ)
+    pub ptz_home: Option<(f64, f64)>, // domovská poloha kamery pan,tilt (-1..1); inak aktuálna
 }
 
 /// Argumenty živého režimu z príkazového riadku. Zdroj sa dá zadať aj cez premennú prostredia
@@ -150,6 +152,8 @@ pub fn parse_live_args_from<I: IntoIterator<Item = String>>(
         dewarp: None,
         clean: false,
         history: false,
+        follow: false,
+        ptz_home: None,
     };
     let mut input = None;
     while let Some(arg) = it.next() {
@@ -246,6 +250,12 @@ pub fn parse_live_args_from<I: IntoIterator<Item = String>>(
             "--dewarp" => a.dewarp = Some(val("--dewarp")?),
             "--clean" => a.clean = true,
             "--history" => a.history = true,
+            "--follow" => a.follow = true,
+            "--ptz-home" => {
+                let v = val("--ptz-home")?;
+                let (p, t) = v.split_once(',').ok_or("--ptz-home pan,tilt")?;
+                a.ptz_home = Some((p.trim().parse()?, t.trim().parse()?));
+            }
             "--anchor-points" => {
                 a.anchor_points = val("--anchor-points")?.parse()?;
                 if a.anchor_points != 0 && a.anchor_points < 6 {
@@ -270,7 +280,7 @@ pub fn parse_live_args_from<I: IntoIterator<Item = String>>(
     a.input = input
         .or(env_input)
         .filter(|s| !s.is_empty())
-        .ok_or("použitie: object_detect_live --input rtsp://... (alebo premenná LIVE_INPUT) [--mode people] [--port 8554] [--mount /detect] [--codec h265|h264] [--width 1280] [--conf 0.4] [--fps 20] [--bitrate 4000] [--line 0.235 --line-span 0.52,0.85 --roi 0,0.52,0.47,0.33] [--anchor on|off] [--anchor-points 10] [--speed calib/camera_model.json] [--dewarp calib/dewarp/dewarp.json] [--clean] [--history]")?;
+        .ok_or("použitie: object_detect_live --input rtsp://... (alebo premenná LIVE_INPUT) [--mode people] [--port 8554] [--mount /detect] [--codec h265|h264] [--width 1280] [--conf 0.4] [--fps 20] [--bitrate 4000] [--line 0.235 --line-span 0.52,0.85 --roi 0,0.52,0.47,0.33] [--anchor on|off] [--anchor-points 10] [--speed calib/camera_model.json] [--dewarp calib/dewarp/dewarp.json] [--clean] [--history] [--follow] [--ptz-home pan,tilt]")?;
     Ok(a)
 }
 
@@ -618,6 +628,9 @@ mod tests {
         assert!(live(&["--input", "x", "--dewarp"]).is_err());
         assert!(!live(&["--input", "x"]).unwrap().history);
         assert!(live(&["--input", "x", "--history"]).unwrap().history);
+        assert!(live(&["--input", "x", "--follow"]).unwrap().follow);
+        assert_eq!(live(&["--input", "x", "--ptz-home", "-0.021,-0.714"]).unwrap().ptz_home, Some((-0.021, -0.714)));
+        assert!(live(&["--input", "x", "--ptz-home", "x"]).is_err());
     }
 
     #[test]
