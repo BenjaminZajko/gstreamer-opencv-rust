@@ -301,6 +301,25 @@ S mobilom pri 3× zoome bola istota čítania väčšinou 75–90 % (Tapo samotn
 hlavný objektív (zoom je digitálny). Ak sa mobil pootočí, treba upraviť `PHONE_AZ` (uhly auta v obraze Tapo
 natočenej na `PHONE_REF_PAN`). EČV sú osobné údaje – fotky a zoznamy ostávajú len lokálne (`recordings/` sa nenahráva).
 
+## Vlastný model pre túto ulicu (`tools/train/`)
+Všeobecný model (COCO) doladený na snímky z našej kamery. Postup (Python 3.12, `uv venv .venv` +
+`uv pip install ultralytics`; tréning na GPU Macu cez MPS):
+
+1. `select_frames.py` – z 4K nahrávok vyberie rozmanité snímky, vyreže pásik ROI a rozdelí ho na diely
+   2700x1080 presne ako v živom režime (`dataset/images`),
+2. `auto_label.py` – model‑učiteľ YOLO11x (vo vyššom rozlíšení 1920) navrhne rámčeky,
+3. `label_server.py` + `label.html` – lokálna stránka (http://127.0.0.1:8765) na kontrolu a opravu rámčekov
+   (Enter = OK, ťahanie = nový rámček, Delete, 1–6 = druh, koliesko = zoom); najprv najneistejšie snímky,
+4. `prepare_dataset.py` – rozdelenie podľa videí (validácia = celé videá, ktoré model nevidel),
+5. `train.py` – doladenie YOLO11s (triedy COCO ostávajú → výstup [1, 84, 8400], v Ruste bez zmeny),
+6. `compare.py`, `eval_simple.py`, `ab_video.py` – porovnanie modelov (na ručných rámčekoch aj na videu).
+
+Výsledok (500 ručne skontrolovaných snímok): na snímkach z videí, ktoré model nevidel, našiel **91 % vozidiel**
+oproti 60 % pri YOLOX‑s; na 10‑min. živom videu v priemere 3,1 vs 2,1 vozidla na snímku (hlavne vzdialené
+a čiastočne zakryté autá). Export: `yolo export model=best.pt format=onnx imgsz=640`, spustenie
+`./live.sh count --model models/ulica_v1.onnx`. Snímky, popisy a modely (`dataset/`, `runs/`, `models/`)
+sa nenahrávajú. Ultralytics má licenciu AGPL‑3.0.
+
 ## Testy
 ```bash
 cargo test --release
