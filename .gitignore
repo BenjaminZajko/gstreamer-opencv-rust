@@ -7,3 +7,8 @@ live.pid
 out/
 /calib/
 /recordings
+/dataset
+/.venv
+/runs
+/runs_*.log
+__pycache__/

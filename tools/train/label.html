@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<title>Označovanie áut</title>
+<style>
+  :root { --bg:#111; --panel:#1c1c1e; --fg:#eee; --mut:#999; --acc:#4cd964; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:14px -apple-system,system-ui,sans-serif; overflow:hidden; }
+  #top { display:flex; gap:18px; align-items:center; padding:8px 14px; background:var(--panel); flex-wrap:wrap; }
+  #top b { color:var(--acc); }
+  #bar { flex:1; min-width:160px; height:8px; background:#333; border-radius:4px; overflow:hidden; }
+  #bar > div { height:100%; background:var(--acc); width:0; }
+  .cls { padding:2px 8px; border-radius:4px; border:1px solid #444; cursor:pointer; }
+  .cls.on { border-color:#fff; }
+  #wrap { position:absolute; top:76px; left:0; right:0; bottom:0; }
+  canvas { display:block; cursor:crosshair; }
+  #help { color:var(--mut); font-size:12px; padding:4px 14px; background:var(--panel); border-top:1px solid #2a2a2a; }
+  #toast { position:fixed; right:16px; bottom:16px; background:var(--acc); color:#000; padding:8px 14px; border-radius:6px; opacity:0; transition:opacity .2s; font-weight:600; }
+</style>
+</head>
+<body>
+<div id="top">
+  <span id="pos">–</span>
+  <div id="bar"><div></div></div>
+  <span id="done">–</span>
+  <span id="classes"></span>
+  <span id="name" style="color:var(--mut)"></span>
+</div>
+<div id="help">
+  <b>Enter</b> = OK, ďalšia fotka · <b>klik</b> = vybrať rámček · <b>ťahaj v prázdnom</b> = nový rámček ·
+  <b>ťahaj roh / stred</b> = zmeniť / posunúť · <b>Delete</b> = zmazať · <b>1–6</b> = druh ·
+  <b>koliesko</b> = zoom · <b>medzerník + ťahaj</b> = posun · <b>F</b> = celý obraz · <b>H</b> = skryť rámčeky ·
+  <b>←</b> späť · <b>→</b> preskočiť
+</div>
+<div id="wrap"><canvas id="c"></canvas></div>
+<div id="toast"></div>
+<script>
+// triedy COCO, ktoré učíme (kláves -> trieda)
+const CLASSES = [
+  { key: "1", id: 2, name: "auto", color: "#4cd964" },
+  { key: "2", id: 0, name: "človek", color: "#5ac8fa" },
+  { key: "3", id: 1, name: "bicykel", color: "#ffcc00" },
+  { key: "4", id: 3, name: "motorka", color: "#ff9500" },
+  { key: "5", id: 5, name: "autobus", color: "#af52de" },
+  { key: "6", id: 7, name: "nákladné", color: "#ff3b30" },
+];
+const byId = Object.fromEntries(CLASSES.map(c => [c.id, c]));
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+let order = [], done = new Set(), idx = 0;
+let img = new Image(), boxes = [], conf = [], sel = -1, curCls = 2, hide = false;
+let view = { s: 1, x: 0, y: 0 };            // obraz -> obrazovka: X = x + s * px
+let drag = null, space = false, dirty = false;
+
+function toast(t) { const e = document.getElementById("toast"); e.textContent = t; e.style.opacity = 1; clearTimeout(e._t); e._t = setTimeout(() => e.style.opacity = 0, 900); }
+function resize() { const w = document.getElementById("wrap"); w.style.top = (document.getElementById("top").offsetHeight + document.getElementById("help").offsetHeight) + "px"; cv.width = w.clientWidth * devicePixelRatio; cv.height = w.clientHeight * devicePixelRatio; cv.style.width = w.clientWidth + "px"; cv.style.height = w.clientHeight + "px"; fit(); }
+function fit() { if (!img.width) return; const s = Math.min(cv.width / img.width, cv.height / img.height); view = { s, x: (cv.width - s * img.width) / 2, y: (cv.height - s * img.height) / 2 }; draw(); }
+function toImg(e) { const r = cv.getBoundingClientRect(); const X = (e.clientX - r.left) * devicePixelRatio, Y = (e.clientY - r.top) * devicePixelRatio; return [(X - view.x) / view.s, (Y - view.y) / view.s]; }
+// rámček v pixeloch obrazu [x1,y1,x2,y2]
+function px(b) { const [c, cx, cy, w, h] = b; return [(cx - w / 2) * img.width, (cy - h / 2) * img.height, (cx + w / 2) * img.width, (cy + h / 2) * img.height]; }
+function fromPx(c, x1, y1, x2, y2) {
+  const a = Math.max(0, Math.min(x1, x2)), b = Math.max(0, Math.min(y1, y2)), c2 = Math.min(img.width, Math.max(x1, x2)), d = Math.min(img.height, Math.max(y1, y2));
+  return [c, (a + c2) / 2 / img.width, (b + d) / 2 / img.height, (c2 - a) / img.width, (d - b) / img.height];
+}
+
+function drawClasses() {
+  document.getElementById("classes").innerHTML = CLASSES.map(c =>
+    `<span class="cls ${c.id === curCls ? "on" : ""}" style="color:${c.color}" onclick="setCls(${c.id})">${c.key} ${c.name}</span>`).join(" ");
+}
+function setCls(id) { curCls = id; if (sel >= 0) { boxes[sel][0] = id; dirty = true; } drawClasses(); draw(); }
+
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#111"; ctx.fillRect(0, 0, cv.width, cv.height);
+  if (!img.width) return;
+  ctx.setTransform(view.s, 0, 0, view.s, view.x, view.y);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, 0, 0);
+  if (!hide) boxes.forEach((b, i) => {
+    const [x1, y1, x2, y2] = px(b), c = byId[b[0]] || { color: "#fff", name: "?" };
+    const p = conf[i], unsure = p !== undefined && p < 0.5;
+    // hrubé čiary, nech je každý rámček vidno aj pri celom obraze (tmavý obrys pod farebnou čiarou)
+    const D = devicePixelRatio; // hrúbka v bodoch obrazovky (aj na Retine)
+    ctx.lineWidth = (i === sel ? 9 : 7) * D / view.s;
+    ctx.strokeStyle = "rgba(0,0,0,0.75)";
+    ctx.setLineDash([]);
+    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    ctx.lineWidth = (i === sel ? 6 : 4) * D / view.s;
+    ctx.strokeStyle = c.color;
+    ctx.setLineDash(unsure ? [14 * D / view.s, 8 * D / view.s] : []);
+    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    ctx.setLineDash([]);
+    const label = c.name + (p !== undefined ? ` ${Math.round(p * 100)}%` : "");
+    ctx.font = `bold ${15 * D / view.s}px -apple-system,sans-serif`;
+    const tw = ctx.measureText(label).width + 8 * D / view.s;
+    ctx.fillStyle = c.color; ctx.fillRect(x1, y1 - 20 * D / view.s, tw, 20 * D / view.s);
+    ctx.fillStyle = "#000"; ctx.fillText(label, x1 + 4 * D / view.s, y1 - 5 * D / view.s);
+    if (i === sel) { const h = 7 * D / view.s; ctx.fillStyle = "#fff"; for (const [hx, hy] of [[x1, y1], [x2, y1], [x1, y2], [x2, y2]]) ctx.fillRect(hx - h, hy - h, 2 * h, 2 * h); }
+  });
+}
+
+function hit(x, y) {
+  // roh vybraného rámčeka
+  if (sel >= 0) {
+    const [x1, y1, x2, y2] = px(boxes[sel]), r = 12 / view.s;
+    const corners = [[x1, y1, "tl"], [x2, y1, "tr"], [x1, y2, "bl"], [x2, y2, "br"]];
+    for (const [hx, hy, k] of corners) if (Math.abs(x - hx) < r && Math.abs(y - hy) < r) return { i: sel, corner: k };
+  }
+  // najmenší rámček, ktorý obsahuje bod
+  let best = -1, area = Infinity;
+  boxes.forEach((b, i) => { const [x1, y1, x2, y2] = px(b); if (x >= x1 && x <= x2 && y >= y1 && y <= y2 && (x2 - x1) * (y2 - y1) < area) { best = i; area = (x2 - x1) * (y2 - y1); } });
+  return best >= 0 ? { i: best } : null;
+}
+
+cv.addEventListener("mousedown", e => {
+  const [x, y] = toImg(e);
+  if (space || e.button === 1 || e.button === 2) { drag = { pan: true, sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y }; return; }
+  const h = hit(x, y);
+  if (h && h.corner) { const [x1, y1, x2, y2] = px(boxes[h.i]); drag = { resize: h.corner, i: h.i, r: [x1, y1, x2, y2] }; }
+  else if (h) { sel = h.i; curCls = boxes[sel][0]; drawClasses(); const [x1, y1, x2, y2] = px(boxes[sel]); drag = { move: true, i: sel, ox: x, oy: y, r: [x1, y1, x2, y2] }; }
+  else { sel = -1; drag = { draw: true, x0: x, y0: y }; }
+  draw();
+});
+cv.addEventListener("contextmenu", e => e.preventDefault());
+window.addEventListener("mousemove", e => {
+  if (!drag) return;
+  if (drag.pan) { view.x = drag.vx + (e.clientX - drag.sx) * devicePixelRatio; view.y = drag.vy + (e.clientY - drag.sy) * devicePixelRatio; return draw(); }
+  const [x, y] = toImg(e);
+  if (drag.draw) {
+    if (Math.abs(x - drag.x0) * view.s > 6 || Math.abs(y - drag.y0) * view.s > 6) {
+      if (drag.i === undefined) { boxes.push(fromPx(curCls, drag.x0, drag.y0, x, y)); conf.push(undefined); drag.i = boxes.length - 1; sel = drag.i; }
+      boxes[drag.i] = fromPx(curCls, drag.x0, drag.y0, x, y); dirty = true;
+    }
+  } else if (drag.move) {
+    const [x1, y1, x2, y2] = drag.r, dx = x - drag.ox, dy = y - drag.oy;
+    boxes[drag.i] = fromPx(boxes[drag.i][0], x1 + dx, y1 + dy, x2 + dx, y2 + dy); dirty = true;
+  } else if (drag.resize) {
+    let [x1, y1, x2, y2] = drag.r; const k = drag.resize;
+    if (k.includes("l")) x1 = x; else x2 = x;
+    if (k.includes("t")) y1 = y; else y2 = y;
+    boxes[drag.i] = fromPx(boxes[drag.i][0], x1, y1, x2, y2); dirty = true;
+  }
+  if (dirty && drag.i !== undefined) conf[drag.i] = undefined;
+  draw();
+});
+window.addEventListener("mouseup", () => { drag = null; });
+cv.addEventListener("wheel", e => {
+  e.preventDefault();
+  const r = cv.getBoundingClientRect(), X = (e.clientX - r.left) * devicePixelRatio, Y = (e.clientY - r.top) * devicePixelRatio;
+  const k = Math.exp(-e.deltaY * 0.0015), s = Math.max(0.05, Math.min(8, view.s * k));
+  view.x = X - (X - view.x) * s / view.s; view.y = Y - (Y - view.y) * s / view.s; view.s = s; draw();
+}, { passive: false });
+
+window.addEventListener("keydown", e => {
+  if (e.key === " ") { space = true; cv.style.cursor = "grab"; e.preventDefault(); return; }
+  if (e.key === "Enter") { e.preventDefault(); save().then(() => go(idx + 1)); return; }
+  if (e.key === "ArrowRight") return go(idx + 1);
+  if (e.key === "ArrowLeft") return go(idx - 1);
+  if ((e.key === "Delete" || e.key === "Backspace") && sel >= 0) { boxes.splice(sel, 1); conf.splice(sel, 1); sel = -1; dirty = true; e.preventDefault(); return draw(); }
+  if (e.key === "Escape") { sel = -1; return draw(); }
+  if (e.key === "f" || e.key === "F") return fit();
+  if (e.key === "h" || e.key === "H") { hide = !hide; return draw(); }
+  const c = CLASSES.find(c => c.key === e.key); if (c) setCls(c.id);
+});
+window.addEventListener("keyup", e => { if (e.key === " ") { space = false; cv.style.cursor = "crosshair"; } });
+
+async function save() {
+  const n = order[idx];
+  await fetch("/api/boxes/" + encodeURIComponent(n), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ boxes }) });
+  done.add(n); dirty = false; toast(`uložené (${boxes.length} rámčekov)`);
+}
+async function go(i) {
+  if (i < 0 || i >= order.length) { if (i >= order.length) toast("Hotovo – všetky fotky skontrolované 🎉"); return; }
+  idx = i; sel = -1;
+  const n = order[idx];
+  const r = await (await fetch("/api/boxes/" + encodeURIComponent(n))).json();
+  boxes = r.boxes; conf = r.conf.slice(); dirty = false;
+  img = new Image(); img.onload = fit; img.src = "/img/" + encodeURIComponent(n);
+  document.getElementById("pos").innerHTML = `fotka <b>${idx + 1}</b> / ${order.length}` + (r.reviewed ? " · <span style='color:var(--acc)'>skontrolovaná</span>" : "");
+  document.getElementById("done").textContent = `skontrolovaných ${done.size}`;
+  document.querySelector("#bar > div").style.width = (100 * done.size / order.length) + "%";
+  document.getElementById("name").textContent = n;
+  try { localStorage.setItem("idx", idx); } catch (_) {}
+}
+(async () => {
+  const r = await (await fetch("/api/list")).json();
+  order = r.order; done = new Set(r.done);
+  // pokračovať na prvej neskontrolovanej
+  let start = order.findIndex(n => !done.has(n)); if (start < 0) start = 0;
+  drawClasses(); resize(); go(start);
+})();
+window.addEventListener("resize", resize);
+</script>
+</body>
+</html>
